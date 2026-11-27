@@ -2,6 +2,7 @@ import axios from "axios";
 import fs from "fs";
 import path from "path";
 import { broadcastMcpLog } from "./mcpRegistry";
+import { azureChatCompletion, azureEmbedTexts, getAzureConfig } from "./azureFoundry";
 
 // Bootstrap local .env variables if running outside of Next.js server (e.g. CLI or scripts)
 if (typeof window === "undefined") {
@@ -26,8 +27,32 @@ if (typeof window === "undefined") {
   }
 }
 
+interface IcdIndexRecord {
+  code: string;
+  name: string;
+  chapter: string;
+  block: string;
+  parent_code?: string;
+  synonyms?: string[];
+  index_paths?: string[];
+  symptoms?: string[];
+}
+
+interface ClinicalFinding {
+  term: string;
+  clinical_relevance: string;
+  codes_resolved: ICDMatch[];
+}
+
+interface ClinicalAnalysisResult {
+  original_summary: string;
+  findings: ClinicalFinding[];
+  negations: Array<{ term: string; evidence: string }>;
+  relationships: Array<{ source_condition: string; type: string; target_condition: string }>;
+}
+
 // In-memory cache for the local index file to avoid redundant file-reads
-let cachedIndex: Record<string, any> | null = null;
+let cachedIndex: Record<string, IcdIndexRecord> | null = null;
 
 export interface ICDMatch {
   code: string;
@@ -42,13 +67,13 @@ export interface ICDMatch {
 }
 
 // Loads local JSON index database for clinical lookup
-export function getIcdIndex(): Record<string, any> {
+export function getIcdIndex(): Record<string, IcdIndexRecord> {
   if (cachedIndex) return cachedIndex;
   try {
     const filePath = path.join(process.cwd(), "src", "data", "icd10_index.json");
     if (fs.existsSync(filePath)) {
       const data = fs.readFileSync(filePath, "utf8");
-      cachedIndex = JSON.parse(data);
+      cachedIndex = JSON.parse(data) as Record<string, IcdIndexRecord>;
       return cachedIndex || {};
     }
   } catch (error) {
@@ -57,7 +82,7 @@ export function getIcdIndex(): Record<string, any> {
   return {};
 }
 
-// Generate vector embedding using self-hosted LM Studio (with Gemini as fallback)
+// Generate vector embedding using self-hosted LM Studio (with Azure Foundry Cohere as fallback)
 export async function getEmbedding(text: string): Promise<number[] | null> {
   const cleanText = String(text || "").trim().slice(0, 1000);
   if (!cleanText) return null;
@@ -80,33 +105,26 @@ export async function getEmbedding(text: string): Promise<number[] | null> {
       return response.data.data[0].embedding;
     }
   } catch {
-    // Fall back to Gemini embedding
+    // Fall back to Azure Foundry Cohere embedding
   }
 
-  // Gemini Embedding Fallback (with strict 1024 dimensionality for Qdrant compatibility)
-  const geminiApiKey = process.env.GEMINI_API_KEY;
-  if (geminiApiKey) {
+  // Azure Foundry Cohere Embedding Fallback (strict 1024 dimensionality for Qdrant compatibility)
+  const { endpoint, apiKey } = getAzureConfig();
+  if (endpoint && apiKey) {
     try {
-      const geminiModel = process.env.GEMINI_EMBEDDING_MODEL || "gemini-embedding-2";
-      const url = `https://generativelanguage.googleapis.com/v1beta/models/${geminiModel}:embedContent?key=${geminiApiKey}`;
+      const vectors = await azureEmbedTexts({
+        texts: [cleanText],
+        inputType: "search_query",
+        outputDimension: 1024,
+        timeoutMs: 10000,
+      });
 
-      const response = await axios.post(
-        url,
-        {
-          content: { parts: [{ text: cleanText }] },
-          outputDimensionality: 1024,
-        },
-        {
-          headers: { "Content-Type": "application/json" },
-          timeout: 10000,
-        }
-      );
-
-      if (response.data?.embedding?.values) {
-        return response.data.embedding.values;
+      if (vectors[0] && vectors[0].length === 1024) {
+        return vectors[0];
       }
-    } catch (geminiError: any) {
-      console.warn(`[ICD SERVICE] Gemini embedding failed: ${geminiError.message}`);
+    } catch (azureError: unknown) {
+      const msg = azureError instanceof Error ? azureError.message : String(azureError);
+      console.warn(`[ICD SERVICE] Azure Foundry embedding failed: ${msg}`);
     }
   }
 
@@ -339,7 +357,19 @@ export async function searchICD(
         Array.isArray(response.data.result) &&
         response.data.result.length > 0
       ) {
-        const qdrantMatches: ICDMatch[] = response.data.result.map((match: any) => {
+        interface QdrantPointMatch {
+          score?: number;
+          payload?: {
+            code?: string;
+            name?: string;
+            chapter?: string;
+            block?: string;
+            parent_code?: string;
+            synonyms?: string[];
+            search_index_paths?: string[];
+          };
+        }
+        const qdrantMatches: ICDMatch[] = response.data.result.map((match: QdrantPointMatch) => {
           const pl = match.payload || {};
           return {
             code: pl.code || "",
@@ -396,8 +426,9 @@ export async function searchICD(
         }
       }
     }
-  } catch (error: any) {
-    const rawError = error.response?.data?.status?.error || error.message || "Vector search failed";
+  } catch (error: unknown) {
+    const errObj = error as { response?: { data?: { status?: { error?: string } } }; message?: string };
+    const rawError = errObj.response?.data?.status?.error || errObj.message || "Vector search failed";
     const sanitizedError = String(rawError)
       .replace(/https?:\/\/[^\s]+/gi, "")
       .replace(/\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}(:\d+)?\b/g, "")
@@ -435,16 +466,14 @@ export async function analyzeClinicalReport(
 }> {
   const cleanReport = String(reportText || "").trim().slice(0, 3000);
   broadcastMcpLog("rpc_in", `[Report Analysis] Deconstructing clinical note (${cleanReport.length} chars)...`);
-  const apiKey = process.env.GEMINI_API_KEY;
+  const { endpoint, apiKey, chatModel } = getAzureConfig();
 
-  if (!apiKey) {
-    broadcastMcpLog("warning", `[Report Analysis] Gemini API unconfigured. Running clinical diagnostics...`);
+  if (!endpoint || !apiKey) {
+    broadcastMcpLog("warning", `[Report Analysis] Azure Foundry unconfigured. Running clinical diagnostics...`);
     return fallbackReportAnalysis(cleanReport);
   }
 
-  broadcastMcpLog("info", `[Report Analysis] Extracting diagnostic findings with Gemini AI...`);
-  const model = process.env.GEMINI_CHAT_MODEL || "gemini-2.5-flash-lite";
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
+  broadcastMcpLog("info", `[Report Analysis] Extracting diagnostic findings with Azure Foundry (${chatModel})...`);
 
   const systemPrompt = `You are an expert clinical diagnostics AI auditor. Deconstruct the clinical note into primary positive diagnostic conditions.
 Respond with a valid JSON object matching this schema:
@@ -460,23 +489,16 @@ Respond with a valid JSON object matching this schema:
 }`;
 
   try {
-    const payload = {
-      contents: [
-        {
-          parts: [{ text: `${systemPrompt}\n\nCLINICAL REPORT TEXT:\n"${cleanReport}"` }],
-        },
+    const textResponse = await azureChatCompletion({
+      messages: [
+        { role: "system", content: systemPrompt },
+        { role: "user", content: `CLINICAL REPORT TEXT:\n"${cleanReport}"` },
       ],
-      generationConfig: {
-        responseMimeType: "application/json",
-      },
-    };
-
-    const response = await axios.post(url, payload, {
-      headers: { "Content-Type": "application/json" },
-      timeout: 15000,
+      temperature: 0.15,
+      responseFormatJson: true,
+      timeoutMs: 15000,
     });
 
-    const textResponse = response.data?.candidates?.[0]?.content?.parts?.[0]?.text;
     if (textResponse) {
       let cleanText = textResponse.trim();
       if (cleanText.startsWith("```")) {
@@ -488,9 +510,12 @@ Respond with a valid JSON object matching this schema:
         cleanText = cleanText.substring(firstBrace, lastBrace + 1);
       }
 
-      const parsed = JSON.parse(cleanText);
+      const parsed = JSON.parse(cleanText) as {
+        summary?: string;
+        positive_findings?: Array<{ term: string; relevance?: string; search_query?: string }>;
+      };
       const positive_findings = parsed.positive_findings || [];
-      const findings: any[] = [];
+      const findings: ClinicalFinding[] = [];
 
       broadcastMcpLog(
         "success",
@@ -514,15 +539,16 @@ Respond with a valid JSON object matching this schema:
         relationships: [],
       };
     }
-  } catch (error: any) {
-    console.error("[ICD SERVICE] Gemini report analysis failed:", error.message);
+  } catch (error: unknown) {
+    const msg = error instanceof Error ? error.message : String(error);
+    console.error("[ICD SERVICE] Azure Foundry report analysis failed:", msg);
   }
 
   return fallbackReportAnalysis(cleanReport);
 }
 
 // Fallback analysis when AI API is unavailable, extracting clinical conditions from narrative patterns
-async function fallbackReportAnalysis(text: string): Promise<any> {
+async function fallbackReportAnalysis(text: string): Promise<ClinicalAnalysisResult> {
   const candidateTerms: string[] = [];
 
   // 1. Try extracting final clinical impression / diagnosis pattern
@@ -555,7 +581,7 @@ async function fallbackReportAnalysis(text: string): Promise<any> {
 
   // De-duplicate terms
   const uniqueTerms = Array.from(new Set(candidateTerms));
-  const findings: any[] = [];
+  const findings: ClinicalFinding[] = [];
   for (const term of uniqueTerms.slice(0, 3)) {
     const matchedCodes = await searchICD(term, 3);
     findings.push({

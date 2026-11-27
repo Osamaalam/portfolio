@@ -1,13 +1,17 @@
 import { NextResponse } from "next/server";
 import { searchICD, analyzeClinicalReport } from "@/lib/icdService";
-import { incrementAndCheckGlobalLimit, getClientIP } from "@/lib/globalLimiter";
+import { incrementAndCheckGlobalLimit, getClientIPInfo } from "@/lib/globalLimiter";
+import { readJsonWithLimit } from "@/lib/requestGuard";
 
 export async function POST(request: Request) {
   try {
-    const ip = getClientIP(request.headers);
+    const ipInfo = getClientIPInfo(request.headers);
 
     // Rate Limit Security Check
-    const { allowed, error } = incrementAndCheckGlobalLimit(ip);
+    const { allowed, error } = incrementAndCheckGlobalLimit(ipInfo, {
+      cost: 1,
+      maxPerMinute: 12,
+    });
     if (!allowed) {
       return NextResponse.json(
         { success: false, error: error || "Daily API quota reached. Please try again tomorrow." },
@@ -15,8 +19,15 @@ export async function POST(request: Request) {
       );
     }
 
-    const body = await request.json();
-    const { type, query, reportText, stages } = body;
+    const { data: body, errorResponse } = await readJsonWithLimit<{
+      type?: unknown;
+      query?: unknown;
+      reportText?: unknown;
+    }>(request, 32 * 1024);
+    if (errorResponse || !body) {
+      return errorResponse!;
+    }
+    const { type, query, reportText } = body;
 
     if (!type || (type !== "search" && type !== "analyze")) {
       return NextResponse.json(
@@ -64,10 +75,11 @@ export async function POST(request: Request) {
         relationships: analysis.relationships,
       });
     }
-  } catch (error: any) {
-    console.error("[MCP PROCESS API ERROR]:", error.message);
+  } catch (error: unknown) {
+    const msg = error instanceof Error ? error.message : String(error);
+    console.error("[MCP PROCESS API ERROR]:", msg);
     return NextResponse.json(
-      { success: false, error: error.message || "An unexpected error occurred during processing." },
+      { success: false, error: "An unexpected error occurred during processing." },
       { status: 500 }
     );
   }

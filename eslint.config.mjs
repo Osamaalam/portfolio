@@ -16,6 +16,8 @@ const eslintConfig = defineConfig([
     "ICD-10/**",
     "src/data/**",
     "src/scripts/**",
+    "src/assets/**",
+    "mobileclip_blt.*",
     ".claude/**",
     ".opencode/**",
   ]),

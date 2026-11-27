@@ -1,12 +1,19 @@
 import { NextResponse } from "next/server";
-import axios from "axios";
-import { incrementAndCheckGlobalLimit, getClientIP } from "@/lib/globalLimiter";
+import { incrementAndCheckGlobalLimit, getClientIPInfo } from "@/lib/globalLimiter";
+import { azureTranscribeAudio, getAzureConfig } from "@/lib/azureFoundry";
+import { checkContentLength } from "@/lib/requestGuard";
 
 export async function POST(request: Request) {
   try {
-    const ip = getClientIP(request.headers);
+    const lengthError = checkContentLength(request, Math.floor(2.5 * 1024 * 1024));
+    if (lengthError) return lengthError;
 
-    const { allowed, error } = incrementAndCheckGlobalLimit(ip);
+    const ipInfo = getClientIPInfo(request.headers);
+
+    const { allowed, error } = incrementAndCheckGlobalLimit(ipInfo, {
+      cost: 2,
+      maxPerMinute: 6,
+    });
     if (!allowed) {
       return NextResponse.json(
         { success: false, error: error || "Rate limit reached." },
@@ -27,38 +34,40 @@ export async function POST(request: Request) {
     }
 
     // Security: File type validation
-    const allowedMimeTypes = ["audio/mpeg", "audio/wav", "audio/x-m4a", "audio/mp3"];
+    const allowedMimeTypes = [
+      "audio/mpeg",
+      "audio/wav",
+      "audio/x-wav",
+      "audio/x-m4a",
+      "audio/mp4",
+      "audio/mp3",
+      "audio/webm",
+      "audio/ogg",
+    ];
     if (!allowedMimeTypes.includes(file.type)) {
       return NextResponse.json({ success: false, error: "Invalid audio format" }, { status: 400 });
     }
 
-    const arrayBuffer = await file.arrayBuffer();
-    const base64Data = Buffer.from(arrayBuffer).toString("base64");
+    const { endpoint, apiKey, audioModel } = getAzureConfig();
 
-    const apiKey = process.env.GEMINI_API_KEY;
-    const model = "gemini-3.1-flash-lite"; // Audio supports 3.1 series flawlessly
-
-    if (!apiKey) {
-      return NextResponse.json({ success: false, error: "API key not configured" }, { status: 500 });
+    if (!endpoint || !apiKey) {
+      return NextResponse.json({ success: false, error: "Azure Foundry credentials not configured" }, { status: 500 });
     }
 
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
+    const arrayBuffer = await file.arrayBuffer();
+    const buffer = Buffer.from(arrayBuffer);
 
-    const response = await axios.post(url, {
-      contents: [{
-        parts: [
-          { text: "Transcribe this audio into accurate text." },
-          { inlineData: { mimeType: file.type, data: base64Data } }
-        ]
-      }]
-    }, {
-      headers: { "Content-Type": "application/json" },
-      timeout: 60000 // Audio can take longer
+    const text = await azureTranscribeAudio({
+      buffer,
+      filename: file.name || "audio.mp3",
+      mimeType: file.type,
+      timeoutMs: 60000,
     });
 
-    return NextResponse.json({ success: true, text: response.data.candidates[0].content.parts[0].text });
-  } catch (err: any) {
-    console.error("[Audio API] Error:", err.message);
-    return NextResponse.json({ success: false, error: "Processing failed" }, { status: 500 });
+    return NextResponse.json({ success: true, text, model: audioModel });
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : String(err);
+    console.error("[Audio API] Error:", msg);
+    return NextResponse.json({ success: false, error: "Audio transcription failed" }, { status: 500 });
   }
 }

@@ -160,7 +160,7 @@ export const AgentPanel: React.FC<AgentPanelProps> = ({
       {/* Shark Predator Proximity Alert Banner */}
       {sharkTelemetry && sharkTelemetry.enabled && (
         <div
-          className={`p-2 rounded border flex items-center justify-between text-[11px] transition-colors ${
+          className={`p-2 rounded border flex flex-wrap items-center justify-between gap-2 text-[11px] transition-colors ${
             isTargetOfShark
               ? "bg-red-950/40 border-red-500/60 text-red-300 shadow-[0_0_12px_rgba(239,68,68,0.25)] animate-pulse"
               : distToShark !== null && distToShark < 120
@@ -273,7 +273,7 @@ export const AgentPanel: React.FC<AgentPanelProps> = ({
         <span className="text-[9px] text-zinc-400 uppercase tracking-wider">
           8-Point Environmental Sensor Array
         </span>
-        <div className="grid grid-cols-4 gap-1.5 text-[10px]">
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 text-[10px]">
           {SENSOR_LABELS.map((label, idx) => {
             const val = telemetry.inputs[idx] ?? 0;
             return (

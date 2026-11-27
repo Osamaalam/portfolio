@@ -1,14 +1,18 @@
 import { NextResponse } from "next/server";
-import axios from "axios";
-import { incrementAndCheckGlobalLimit, getClientIP } from "@/lib/globalLimiter";
+import { incrementAndCheckGlobalLimit, getClientIPInfo } from "@/lib/globalLimiter";
+import { azureChatCompletion, getAzureConfig } from "@/lib/azureFoundry";
+import { readJsonWithLimit } from "@/lib/requestGuard";
 
 export async function POST(request: Request) {
-  let params: any = {};
+  let params: Record<string, unknown> = {};
   try {
-    const ip = getClientIP(request.headers);
+    const ipInfo = getClientIPInfo(request.headers);
 
-    // 1. Enforce daily API usage cap to protect budget
-    const { allowed, error } = incrementAndCheckGlobalLimit(ip);
+    // 1. Enforce burst + daily API usage cap to protect budget
+    const { allowed, error } = incrementAndCheckGlobalLimit(ipInfo, {
+      cost: 1,
+      maxPerMinute: 12,
+    });
     if (!allowed) {
       return NextResponse.json(
         { success: false, error: error || "Daily global API budget limit reached. Please try again tomorrow." },
@@ -16,8 +20,21 @@ export async function POST(request: Request) {
       );
     }
 
-    params = await request.json();
-    let { scenario, agentRole, userPrompt, temperature, allowedTools, isRevision, workspaceFiles } = params;
+    const { data: body, errorResponse } = await readJsonWithLimit<Record<string, unknown>>(request, 64 * 1024);
+    if (errorResponse || !body) {
+      return errorResponse!;
+    }
+    params = body;
+    const { scenario, agentRole, temperature, allowedTools, isRevision, workspaceFiles } = params as {
+      scenario?: string;
+      agentRole?: string;
+      userPrompt?: unknown;
+      temperature?: string | number;
+      allowedTools?: unknown[];
+      isRevision?: boolean;
+      workspaceFiles?: Record<string, string>;
+    };
+    let userPrompt = String(params.userPrompt || "");
 
     if (!scenario || !agentRole || !userPrompt) {
       return NextResponse.json(
@@ -45,12 +62,11 @@ export async function POST(request: Request) {
     // 2. Strict Input Length Caps (Rule 8)
     userPrompt = String(userPrompt).trim().slice(0, 1000);
 
-    const apiKey = process.env.GEMINI_API_KEY;
-    const model = process.env.GEMINI_CHAT_MODEL || "gemini-2.5-flash";
+    const { endpoint, apiKey, chatModel } = getAzureConfig();
 
-    if (!apiKey) {
-      console.warn("[AGENTS API] Gemini API key not found in env variables. Activating local fallback mode.");
-      const fallback = getFallbackResult(scenario, agentRole, userPrompt, isRevision);
+    if (!endpoint || !apiKey) {
+      console.warn("[AGENTS API] Azure Foundry credentials not found in env variables. Activating local fallback mode.");
+      const fallback = getFallbackResult(scenario, agentRole, userPrompt, Boolean(isRevision));
       return NextResponse.json({ success: true, data: fallback });
     }
 
@@ -129,14 +145,12 @@ export async function POST(request: Request) {
 
     systemInstruction += `\n\nAllowed Tool list configuration: ${JSON.stringify(allowedTools || [])}`;
 
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
+    console.log(`[AGENTS API] Querying Azure Foundry (${chatModel}) for Scenario: ${scenario}, Role: ${agentRole}, Temp: ${temperature}`);
 
-    console.log(`[AGENTS API] Querying model ${model} for Scenario: ${scenario}, Role: ${agentRole}, Temp: ${temperature}`);
-
-    // Format previous files as context for Gemini - strictly filter to only the directly relevant ones to prevent token inflation and model timeouts!
+    // Format previous files as context - strictly filter to only the directly relevant ones to prevent token inflation and model timeouts!
     let contextFilesString = "";
     if (workspaceFiles && typeof workspaceFiles === "object") {
-      let filteredFiles: Record<string, string> = {};
+      const filteredFiles: Record<string, string> = {};
       
       if (agentRole === "engineer") {
         if (workspaceFiles.spec) filteredFiles.spec = workspaceFiles.spec;
@@ -159,7 +173,7 @@ export async function POST(request: Request) {
       }
 
       contextFilesString = Object.entries(filteredFiles)
-        .filter(([_, content]) => !!content)
+        .filter(([, content]) => !!content)
         .map(([fileId, content]) => `--- FILE STATE: ${fileId} ---\n${content}\n----------------------------`)
         .join("\n\n");
     }
@@ -170,35 +184,17 @@ export async function POST(request: Request) {
     }
     promptText += `Based on the objective and the previous files, write your agent payload and output it inside raw JSON.`;
 
-    const response = await axios.post(url, {
-      contents: [{
-        parts: [{ text: promptText }]
-      }],
-      systemInstruction: {
-        parts: [{ text: systemInstruction }]
-      },
-      generationConfig: {
-        temperature: parseFloat(temperature) || 0.4,
-        responseMimeType: "application/json"
-      }
-    }, {
-      headers: { "Content-Type": "application/json" },
-      timeout: 45000 // Extended timeout to 45s for high tolerance
+    const parsedTemp = typeof temperature === "number" ? temperature : parseFloat(String(temperature || ""));
+    const rawText = await azureChatCompletion({
+      messages: [
+        { role: "system", content: systemInstruction },
+        { role: "user", content: promptText }
+      ],
+      temperature: Number.isFinite(parsedTemp) ? parsedTemp : 0.4,
+      maxTokens: 1200,
+      responseFormatJson: true,
+      timeoutMs: 45000
     });
-
-    let rawText = "";
-    if (
-      response.data &&
-      response.data.candidates &&
-      response.data.candidates.length > 0 &&
-      response.data.candidates[0].content &&
-      response.data.candidates[0].content.parts &&
-      response.data.candidates[0].content.parts.length > 0
-    ) {
-      rawText = response.data.candidates[0].content.parts[0].text;
-    } else {
-      throw new Error("No text response from Gemini API");
-    }
 
     // Clean up any potential formatting slips and extract raw JSON block
     let cleanedJson = rawText.trim();
@@ -223,21 +219,21 @@ export async function POST(request: Request) {
         success: true,
         data: parsed
       });
-    } catch (parseErr) {
-      console.error("[AGENTS API] Failed to parse Gemini response as JSON. Raw text was:", rawText);
+    } catch {
+      console.error("[AGENTS API] Failed to parse Azure Foundry response as JSON. Raw text was:", rawText);
       throw new Error("JSON parsing error");
     }
 
-  } catch (err: any) {
-    const errorMsg = err.response?.data?.error?.message || err.message || "";
+  } catch (err: unknown) {
+    const errorMsg = err instanceof Error ? err.message : String(err);
     console.warn(`[AGENTS API] Exception encountered: ${errorMsg}. Activating local agent compiler fallback...`);
     
     // Serve high-fidelity local fallback so the user experience is never interrupted
     const fallback = getFallbackResult(
-      params.scenario || "engineering",
-      params.agentRole || "architect",
-      params.userPrompt || "Process task",
-      params.isRevision || false
+      String(params.scenario || "engineering"),
+      String(params.agentRole || "architect"),
+      String(params.userPrompt || "Process task"),
+      Boolean(params.isRevision)
     );
     
     return NextResponse.json({

@@ -1,5 +1,3 @@
-version: '3.8'
-
 services:
   portfolio:
     build:
@@ -10,9 +8,14 @@ services:
     ports:
       - "3000:3000"
     environment:
-      - GEMINI_API_KEY=${GEMINI_API_KEY}
-      - GEMINI_CHAT_MODEL=gemini-3.1-flash-lite
+      - AZURE_ENDPOINT=${AZURE_ENDPOINT}
+      - AZURE_FOUNDRY_API_KEY=${AZURE_FOUNDRY_API_KEY}
+      - AZURE_MODEL_DEPLOYMENT_NAME=${AZURE_MODEL_DEPLOYMENT_NAME:-DeepSeek-V4.1-Flash-1017}
+      - AZURE_EMBEDDING_MODEL=${AZURE_EMBEDDING_MODEL:-Cohere-Embed-V5-Pro}
+      - AZURE_AUDIO_MODEL=${AZURE_AUDIO_MODEL:-MAI-Transcribe-2}
+      - N8N_WEBHOOK_USER=${N8N_WEBHOOK_USER:-}
+      - N8N_WEBHOOK_PASS=${N8N_WEBHOOK_PASS:-}
+      - QDRANT_URL=${QDRANT_URL:-}
+      - QDRANT_API_KEY=${QDRANT_API_KEY:-}
+      - WHITELISTED_IPS=${WHITELISTED_IPS:-}
       - PORT=3000
-    volumes:
-      # Optional: Persists any log files generated
-      - ./server.log:/app/server.log

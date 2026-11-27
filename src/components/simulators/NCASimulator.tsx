@@ -3,7 +3,6 @@
 import React, { useState, useEffect, useRef, useCallback } from "react";
 import Link from "next/link";
 import { NCAEngine } from "@/lib/nca/NCAEngine";
-import { ORGANISM_PRESETS, STENCIL_PRESETS } from "@/lib/nca/presets";
 import { NCATelemetry, CustomShapeType } from "@/types/nca";
 
 export default function NCASimulator() {
@@ -90,7 +89,6 @@ export default function NCASimulator() {
     );
 
     engineRef.current = engine;
-    setIsPlaying(true);
 
     let animId: number;
     const canvas = canvasRef.current;
@@ -189,7 +187,7 @@ export default function NCASimulator() {
       </div>
 
       {/* Main Interactive Canvas Area */}
-      <div className="relative w-full h-[185px] my-1 rounded-xl overflow-hidden border border-white/[0.06] bg-[#07070a] flex items-center justify-center">
+      <div className="relative w-full h-[190px] my-1.5 rounded-xl overflow-hidden border border-white/[0.06] bg-[#07070a] flex items-center justify-center">
         <canvas
           ref={canvasRef}
           width={280}

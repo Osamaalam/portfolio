@@ -1,39 +1,64 @@
 import { NextResponse } from "next/server";
-import axios from "axios";
-import { incrementAndCheckGlobalLimit, getClientIP } from "@/lib/globalLimiter";
+import { incrementAndCheckGlobalLimit, getClientIPInfo } from "@/lib/globalLimiter";
+import { azureChatCompletion, getAzureConfig } from "@/lib/azureFoundry";
+import { readJsonWithLimit } from "@/lib/requestGuard";
 
 export async function POST(request: Request) {
   try {
-    const ip = getClientIP(request.headers);
+    const ipInfo = getClientIPInfo(request.headers);
 
-    const { allowed, error } = incrementAndCheckGlobalLimit(ip);
+    const { allowed, error } = incrementAndCheckGlobalLimit(ipInfo, {
+      cost: 1,
+      maxPerMinute: 10,
+    });
     if (!allowed) {
-      return NextResponse.json({ success: false, error: error }, { status: 429 });
+      return NextResponse.json({ success: false, error }, { status: 429 });
     }
 
-    const { text, prompt } = await request.json();
-    
+    const { data: body, errorResponse } = await readJsonWithLimit<{
+      text?: unknown;
+      prompt?: unknown;
+      temperature?: unknown;
+    }>(request, 48 * 1024);
+    if (errorResponse || !body) {
+      return errorResponse!;
+    }
+    const { text, prompt, temperature } = body;
+
     // Security: sanitize and limit
     const sanitizedText = String(text || "").trim().slice(0, 15000);
     const sanitizedPrompt = String(prompt || "Structure this into notes").trim().slice(0, 1000);
 
-    const apiKey = process.env.GEMINI_API_KEY;
-    const model = "gemini-3.1-flash-lite"; // Audio supports 3.1 series flawlessly
+    if (!sanitizedText) {
+      return NextResponse.json({ success: false, error: "Missing transcription text" }, { status: 400 });
+    }
 
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
+    const { endpoint, apiKey, chatModel } = getAzureConfig();
+    if (!endpoint || !apiKey) {
+      return NextResponse.json({ success: false, error: "Azure Foundry credentials not configured" }, { status: 500 });
+    }
 
-    const response = await axios.post(url, {
-      contents: [{
-        parts: [{ text: `Here is the transcribed text:\n${sanitizedText}\n\nInstructions: ${sanitizedPrompt}` }]
-      }]
-    }, {
-      headers: { "Content-Type": "application/json" },
-      timeout: 30000
+    const parsedTemp = Number.parseFloat(String(temperature ?? ""));
+    const structuredText = await azureChatCompletion({
+      messages: [
+        {
+          role: "system",
+          content: "You are an expert note-taking and document structuring assistant. Follow the user's formatting instructions accurately.",
+        },
+        {
+          role: "user",
+          content: `Here is the transcribed text:\n${sanitizedText}\n\nInstructions: ${sanitizedPrompt}`,
+        },
+      ],
+      temperature: Number.isFinite(parsedTemp) ? parsedTemp : 0.3,
+      maxTokens: 1500,
+      timeoutMs: 30000,
     });
 
-    return NextResponse.json({ success: true, text: response.data.candidates[0].content.parts[0].text });
-  } catch (err: any) {
-    console.error("[Audio Structure API] Error:", err.message);
+    return NextResponse.json({ success: true, text: structuredText, model: chatModel });
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : String(err);
+    console.error("[Audio Structure API] Error:", msg);
     return NextResponse.json({ success: false, error: "Failed to structure notes" }, { status: 500 });
   }
 }

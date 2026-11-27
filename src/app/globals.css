@@ -18,15 +18,15 @@
 
 :root {
   /* Light Theme Variables */
-  --background: #fbfbfd;
-  --background-sec: #f3f4f6;
-  --foreground: #09090b;
+  --background: #f8fafc;
+  --background-sec: #eef3f7;
+  --foreground: #0f172a;
   --card: #ffffff;
-  --card-border: rgba(0, 0, 0, 0.06);
-  --panel-bg: rgba(255, 255, 255, 0.75);
-  --text-muted: #4b5563;
-  --text-title: #09090b;
-  --grid-line: rgba(0, 0, 0, 0.02);
+  --card-border: rgba(15, 23, 42, 0.08);
+  --panel-bg: rgba(255, 255, 255, 0.9);
+  --text-muted: #475569;
+  --text-title: #0f172a;
+  --grid-line: rgba(15, 23, 42, 0.045);
   --cyber-teal: 16, 185, 129;
   --cyber-blue: 6, 182, 212;
 }
@@ -178,8 +178,12 @@ body {
 }
 
 ::-webkit-scrollbar-thumb {
-  background: var(--card-border);
+  background: rgba(15, 23, 42, 0.16);
   border-radius: 3px;
+}
+
+:root.dark ::-webkit-scrollbar-thumb {
+  background: var(--card-border);
 }
 
 ::-webkit-scrollbar-thumb:hover {
@@ -219,93 +223,102 @@ body {
 }
 
 /* =============================================================
-   LIGHT MODE READABILITY OVERRIDES
-   Forcing high contrast and elegant design when not in dark mode
+   LIGHT MODE READABILITY & ELEVATION POLISH
+   Clean slate contrast + layered card depth without breaking accents
    ============================================================= */
 :root:not(.dark) {
-  background-color: #fbfbfd;
-  color: #1f2937;
+  background-color: #f8fafc;
+  color: #1e293b;
 }
 
-/* Headings & Title Texts */
-:root:not(.dark) h1,
-:root:not(.dark) h2,
-:root:not(.dark) h3,
-:root:not(.dark) h4:not(.sh-terminal h4):not(.sh-terminal *):not(.sh-dark-card h4):not(.sh-dark-card *),
-:root:not(.dark) h5,
-:root:not(.dark) .font-extrabold:not(.sh-terminal *):not(.sh-dark-card *):not([class*="hover:text-"]:hover),
-/* :root:not(.dark) .font-bold:not(.sh-terminal *):not(.sh-dark-card *):not([class*="hover:text-"]:hover), */
-:root:not(.dark) .font-semibold:not(.sh-terminal *):not(.sh-dark-card *):not([class*="hover:text-"]:hover) {
-  color: #09090b !important; /* Rich deep black for titles */
+/* Headings & Title Texts (preserve explicit accent/gradient utilities) */
+:root:not(.dark) h1:not([class*="text-"]),
+:root:not(.dark) h2:not([class*="text-"]),
+:root:not(.dark) h3:not([class*="text-"]),
+:root:not(.dark) h4:not(.sh-terminal *):not(.sh-dark-card *):not([class*="text-"]),
+:root:not(.dark) h5:not([class*="text-"]) {
+  color: #0f172a;
 }
 
-/* Paragraphs, descriptions, secondary items */
-:root:not(.dark) p:not(.sh-terminal *):not(.sh-dark-card *):not([class*="hover:text-"]:hover),
-:root:not(.dark) li:not(.sh-terminal *):not(.sh-dark-card *):not([class*="hover:text-"]:hover),
-:root:not(.dark) ul:not(.sh-terminal *):not(.sh-dark-card *):not([class*="hover:text-"]:hover),
-
-
-/* Muted secondary descriptions */
+/* Muted secondary descriptions (preserve terminal/dark-card locks & hover states) */
 :root:not(.dark) .text-zinc-400:not(.sh-terminal *):not(.sh-dark-card *):not([class*="hover:text-"]:hover),
 :root:not(.dark) .text-zinc-500:not(.sh-terminal *):not(.sh-dark-card *):not([class*="hover:text-"]:hover) {
-  color: #4b5563 !important; /* High-readability cool slate */
+  color: #475569 !important;
 }
 
 /* Ensure timeline item titles are visible */
 :root:not(.dark) .text-muted-foreground:not(.sh-terminal *):not(.sh-dark-card *):not([class*="hover:text-"]:hover) {
-  color: #1f2937 !important;
+  color: #334155 !important;
 }
 
-/* Ensure Initiate Handshake button text is extremely dark and readable in light mode */
+/* Ensure Initiate Handshake button text is slate-900 and readable in light mode */
 :root:not(.dark) .initiate-handshake-btn {
-  color: #09090b !important;
+  color: #0f172a !important;
+  border-color: rgba(15, 23, 42, 0.14) !important;
 }
 :root:not(.dark) .initiate-handshake-btn:hover {
-  color: #000000 !important;
+  color: #065f46 !important;
+  border-color: rgba(16, 185, 129, 0.35) !important;
 }
 
-/* Ensure Expertise section tabs and Project selector tabs are extremely dark and visible in day/light theme */
+/* Ensure Expertise section tabs and Project selector tabs have crisp depth and emerald tint in day/light theme */
 :root:not(.dark) .expertise-tab-btn,
 :root:not(.dark) .project-tab-btn {
-  color: #4b5563 !important; /* Muted dark gray for inactive states */
+  color: #475569 !important;
 }
 
 :root:not(.dark) .expertise-tab-btn:hover,
 :root:not(.dark) .project-tab-btn:hover {
-  color: #000000 !important; /* Pure black on hover */
-  background-color: rgba(0, 0, 0, 0.04) !important;
+  color: #0f172a !important;
+  background-color: rgba(16, 185, 129, 0.05) !important;
 }
 
 :root:not(.dark) .expertise-tab-btn.active-tab,
 :root:not(.dark) .project-tab-btn.active-tab {
-  color: #09090b !important; /* Rich deep black for active buttons */
-  background-color: rgba(0, 0, 0, 0.08) !important;
+  color: #065f46 !important;
+  background: linear-gradient(135deg, rgba(16, 185, 129, 0.09), rgba(6, 182, 212, 0.05)) !important;
+  border-color: rgba(5, 150, 105, 0.35) !important;
+  box-shadow: 0 4px 14px -4px rgba(16, 185, 129, 0.18) !important;
 }
 
 :root:not(.dark) .expertise-tab-btn.active-tab:hover,
 :root:not(.dark) .project-tab-btn.active-tab:hover {
-  color: #000000 !important;
-  background-color: rgba(0, 0, 0, 0.1) !important;
+  color: #064e3b !important;
+  background: linear-gradient(135deg, rgba(16, 185, 129, 0.12), rgba(6, 182, 212, 0.07)) !important;
 }
 
-/* Dynamic Panel Backdrops and Borders */
+/* Dynamic Panel Backdrops, Elevation Shadows and Borders */
 :root:not(.dark) .glass-panel {
-  background: rgba(255, 255, 255, 0.85) !important;
-  border-color: rgba(0, 0, 0, 0.08) !important;
-  box-shadow: 0 10px 30px -15px rgba(0, 0, 0, 0.03) !important;
+  background: rgba(255, 255, 255, 0.9) !important;
+  border-color: rgba(15, 23, 42, 0.08) !important;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04), 0 12px 32px -12px rgba(15, 23, 42, 0.08) !important;
 }
 
 :root:not(.dark) .glass-card {
-  background: rgba(255, 255, 255, 0.65) !important;
-  border-color: rgba(0, 0, 0, 0.06) !important;
-  box-shadow: 0 4px 20px -10px rgba(0, 0, 0, 0.02) !important;
+  background: rgba(255, 255, 255, 0.92) !important;
+  border-color: rgba(15, 23, 42, 0.08) !important;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03), 0 8px 24px -10px rgba(15, 23, 42, 0.06) !important;
 }
 
-/* Grid lines turn light grey */
+:root:not(.dark) .glass-card:hover {
+  border-color: rgba(16, 185, 129, 0.35) !important;
+  box-shadow: 0 12px 30px -10px rgba(16, 185, 129, 0.14) !important;
+}
+
+/* Grid lines stay crisp architectural slate in Day Mode */
 :root:not(.dark) .cyber-grid {
   background-image: 
-    linear-gradient(to right, rgba(0, 0, 0, 0.025) 1px, transparent 1px),
-    linear-gradient(to bottom, rgba(0, 0, 0, 0.025) 1px, transparent 1px) !important;
+    linear-gradient(to right, rgba(15, 23, 42, 0.045) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(15, 23, 42, 0.045) 1px, transparent 1px) !important;
+}
+
+/* Refined elevation shadow for dark terminal/cards sitting on bright light backgrounds */
+:root:not(.dark) .sh-terminal {
+  box-shadow: 0 22px 45px -15px rgba(15, 23, 42, 0.28), 0 0 0 1px rgba(15, 23, 42, 0.08) !important;
+}
+
+:root:not(.dark) .sh-dark-card {
+  box-shadow: 0 16px 36px -14px rgba(15, 23, 42, 0.22) !important;
 }
 
 /* Secure contact input and standalone textareas adapt in day theme */
@@ -313,13 +326,22 @@ body {
 :root:not(.dark) select:not(.sh-terminal *):not(.sh-dark-card *),
 :root:not(.dark) textarea:not(.sh-terminal *):not(.sh-dark-card *) {
   background-color: #ffffff !important;
-  border-color: #d1d5db !important;
-  color: #000000 !important;
+  border-color: #cbd5e1 !important;
+  color: #09090b !important;
 }
 
 :root:not(.dark) input:not(.sh-terminal *):not(.sh-dark-card *)::placeholder,
 :root:not(.dark) textarea:not(.sh-terminal *):not(.sh-dark-card *)::placeholder {
-  color: #9ca3af !important;
+  color: #94a3b8 !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-pulse-slow,
+  .animate-float,
+  .animate-grid-move,
+  .animate-scanline {
+    animation: none !important;
+  }
 }
 
 /* =============================================================
@@ -329,12 +351,7 @@ body {
   background-color: #050507 !important;
   border: 1px solid rgba(255, 255, 255, 0.08) !important;
   box-shadow: 0 20px 50px rgba(0, 0, 0, 0.8) !important;
-}
-
-.sh-terminal,
-.sh-terminal * {
-  /* Revert all global light mode overrides inside terminal wrappers */
-  color: inherit;
+  color: #f4f4f5;
 }
 
 /* Specific inner background overrides to keep terminal nodes dark */
@@ -407,10 +424,9 @@ body {
 /* =============================================================
    FORCE HIGH-TECH COMPONENT CARDS TO STAY GORGEOUS DARK REGARDLESS OF THEME
    ============================================================= */
-.sh-dark-card,
-.sh-dark-card * {
-  /* Revert all global light mode overrides inside dark cards */
-  color: inherit;
+.sh-dark-card {
+  /* Establish light ink base for dark cards in Day Theme without overriding Tailwind utilities on children */
+  color: #f4f4f5;
 }
 
 /* Specific inner background overrides to keep dark card nodes dark */
@@ -475,6 +491,21 @@ body {
 :root .sh-terminal .text-purple-400,
 :root .sh-dark-card .text-purple-400 {
   color: #c084fc !important; /* Purple */
+}
+
+:root .sh-terminal .text-purple-300,
+:root .sh-dark-card .text-purple-300 {
+  color: #d8b4fe !important; /* Purple 300 */
+}
+
+:root .sh-terminal .text-purple-200,
+:root .sh-dark-card .text-purple-200 {
+  color: #e9d5ff !important; /* Purple 200 */
+}
+
+:root .sh-terminal .text-zinc-200,
+:root .sh-dark-card .text-zinc-200 {
+  color: #e4e4e7 !important; /* Zinc 200 */
 }
 
 :root .sh-terminal .text-cyan-400,

@@ -50,15 +50,16 @@ COPY --from=builder /app/public ./public
 COPY --from=builder /app/.next/standalone ./
 COPY --from=builder /app/.next/static ./.next/static
 
-# Copy pre-downloaded, verified model assets (very important!)
-COPY --from=builder /app/mobileclip_blt.ts ./mobileclip_blt.ts
-
-# Copy Python scripts and deep-learning weights specifically for server execution! (Rule 8)
+# Copy Python scripts and deep-learning weights specifically for server execution
 COPY --from=builder /app/src/scripts ./src/scripts
 COPY --from=builder /app/src/assets ./src/assets
 
-# Preheat YOLOe model to pre-download fonts, CLIP structures, and bake JIT caches into the image (Rule 8)
+# Preheat YOLOe model to pre-download MobileCLIP, fonts, and bake JIT caches into the image
 RUN python3 -c "from ultralytics import YOLOE; import numpy as np; import cv2; import torch; torch.set_num_threads(1); dummy_img = np.zeros((100, 100, 3), dtype=np.uint8); cv2.imwrite('dummy.jpg', dummy_img); model = YOLOE('src/assets/yoloe-11s-seg.pt'); model.set_classes(['person']); model.predict('dummy.jpg', verbose=False); import os; os.remove('dummy.jpg')"
+
+# Ensure non-root runtime user owns /app and cache directories
+RUN chown -R node:node /app
+USER node
 
 EXPOSE 3000
 CMD ["node", "server.js"]

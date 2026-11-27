@@ -25,7 +25,7 @@ export const StatsPanel: React.FC<StatsPanelProps> = ({
   return (
     <div className="sh-dark-card w-full bg-[#08090e] rounded-xl border border-zinc-200/20 dark:border-white/[0.08] shadow-[0_6px_25px_rgba(0,0,0,0.35)] px-4 py-3 flex flex-wrap items-center justify-between gap-3 select-none font-mono">
       {/* Level Selector and Subtitle */}
-      <div className="flex items-center gap-3">
+      <div className="flex flex-wrap items-center gap-3">
         <div className="flex items-center gap-2">
           <span className="px-2.5 py-1 rounded bg-cyan-500/10 border border-cyan-500/30 text-cyan-400 text-xs font-bold uppercase tracking-wider">
             LEVEL {currentLevel.id} / 6
@@ -67,7 +67,7 @@ export const StatsPanel: React.FC<StatsPanelProps> = ({
       </div>
 
       {/* Clean Key Stats Summary */}
-      <div className="flex items-center gap-4 text-xs">
+      <div className="flex flex-wrap items-center gap-3 sm:gap-4 text-xs">
         <div className="flex items-baseline gap-1.5">
           <span className="text-[10px] text-zinc-400 uppercase">Gen:</span>
           <span className="text-white font-bold">{String(stats.generation).padStart(2, "0")}</span>

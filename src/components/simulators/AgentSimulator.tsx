@@ -1,38 +1,51 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef, useCallback } from "react";
 
 export default function AgentSimulator() {
   const [agentStep, setAgentStep] = useState<number>(0); // 0: Idle, 1: Step 1, 2: Step 2, 3: Step 3, 4: Done
   const [agentStatusText, setAgentStatusText] = useState<string>("System Idle. Ready to activate agents.");
   const [agentResultSummary, setAgentResultSummary] = useState<string>("");
+  const isMountedRef = useRef<boolean>(true);
+  const runningRef = useRef<boolean>(false);
 
-  const triggerVisualAgentLoop = async () => {
-    if (agentStep > 0 && agentStep < 4) return; // already running
-    
+  const triggerVisualAgentLoop = useCallback(async () => {
+    if (runningRef.current) return;
+    runningRef.current = true;
+
+    const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
     setAgentStep(1);
     setAgentStatusText("Agent 1 (Data Researcher) has started. Searching through corporate folders and databases for Q1 logs...");
     setAgentResultSummary("");
-    
-    await new Promise((resolve) => setTimeout(resolve, 2000));
+
+    await sleep(2000);
+    if (!isMountedRef.current) return;
     setAgentStep(2);
     setAgentStatusText("Agent 2 (Analyst) is now active. Processing raw figures, checking math accuracy, and weeding out duplicates...");
 
-    await new Promise((resolve) => setTimeout(resolve, 2000));
+    await sleep(2000);
+    if (!isMountedRef.current) return;
     setAgentStep(3);
     setAgentStatusText("Agent 3 (Report Writer) is now formatting. Writing a clear, beautifully written summary report for the team...");
 
-    await new Promise((resolve) => setTimeout(resolve, 2000));
+    await sleep(2000);
+    if (!isMountedRef.current) return;
     setAgentStep(4);
     setAgentStatusText("Pipeline completed successfully!");
     setAgentResultSummary("✨ Success! In just 6 seconds, the three AI agents successfully collaborated to find, verify, and write a complete 12-page business summary. Handled completely automatically with 100% accuracy!");
-  };
+    runningRef.current = false;
+  }, []);
 
   useEffect(() => {
+    isMountedRef.current = true;
     const timer = setTimeout(() => {
-      triggerVisualAgentLoop();
+      void triggerVisualAgentLoop();
     }, 100);
-    return () => clearTimeout(timer);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+    return () => {
+      isMountedRef.current = false;
+      runningRef.current = false;
+      clearTimeout(timer);
+    };
+  }, [triggerVisualAgentLoop]);
 
   return (
     <div className="flex-1 flex flex-col justify-between min-h-full">

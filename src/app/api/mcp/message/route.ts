@@ -1,10 +1,13 @@
 import { NextResponse } from "next/server";
 import { mcpConnections, broadcastMcpLog } from "@/lib/mcpRegistry";
 import { searchICD, analyzeClinicalReport } from "@/lib/icdService";
-import { incrementAndCheckGlobalLimit, getClientIP } from "@/lib/globalLimiter";
+import { incrementAndCheckGlobalLimit, getClientIPInfo } from "@/lib/globalLimiter";
+import { readJsonWithLimit } from "@/lib/requestGuard";
 
 export async function POST(request: Request) {
   try {
+    const ipInfo = getClientIPInfo(request.headers);
+
     // 1. Resolve sessionId from search params
     const { searchParams } = new URL(request.url);
     const sessionId = searchParams.get("sessionId");
@@ -19,18 +22,27 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: "Active SSE session not found or closed" }, { status: 404 });
     }
 
-    // 3. Parse JSON-RPC message
-    const body = await request.json();
+    // 3. Parse JSON-RPC message with strict 32 KB body cap
+    const { data: body, errorResponse } = await readJsonWithLimit<{
+      jsonrpc?: string;
+      method?: string;
+      params?: { name?: string; arguments?: Record<string, unknown> };
+      id?: string | number | null;
+    }>(request, 32 * 1024);
+    if (errorResponse || !body) {
+      return errorResponse!;
+    }
+
     const { jsonrpc, method, params, id } = body;
 
-    if (jsonrpc !== "2.0") {
+    if (jsonrpc !== "2.0" || !method) {
       return NextResponse.json({ error: "Invalid JSON-RPC version. Must be '2.0'" }, { status: 400 });
     }
 
     console.log(`[MCP Server] [Session ${sessionId}] Received JSON-RPC Request:`, { method, id });
     broadcastMcpLog("rpc_in", `[Session ${sessionId}] Inbound: method='${method}' | id=${id || 'none'}`);
 
-    let responsePayload: any = null;
+    let responsePayload: Record<string, unknown> | null = null;
 
     // 4. Decode JSON-RPC Methods based on MCP specification
     switch (method) {
@@ -102,8 +114,10 @@ export async function POST(request: Request) {
         const toolName = params?.name;
         const args = params?.arguments || {};
 
-        const clientIp = getClientIP(request.headers);
-        const { allowed, error: limitErr } = incrementAndCheckGlobalLimit(clientIp);
+        const { allowed, error: limitErr } = incrementAndCheckGlobalLimit(ipInfo, {
+          cost: toolName === "analyze_medical_report" ? 2 : 1,
+          maxPerMinute: 10,
+        });
         if (!allowed) {
           responsePayload = {
             jsonrpc: "2.0",
@@ -119,7 +133,7 @@ export async function POST(request: Request) {
         broadcastMcpLog("info", `[Session ${sessionId}] Executing tool: '${toolName}'...`);
 
         if (toolName === "search_icd_codes") {
-          const queryArg = args.query || "";
+          const queryArg = String(args.query || "").slice(0, 500);
           const results = await searchICD(queryArg, 5);
 
           // Construct a beautifully formatted Markdown response for the AI agent
@@ -162,7 +176,7 @@ export async function POST(request: Request) {
             id
           };
         } else if (toolName === "analyze_medical_report") {
-          const reportArg = args.reportText || "";
+          const reportArg = String(args.reportText || "").slice(0, 3000);
           const analysis = await analyzeClinicalReport(reportArg);
 
           // Construct a beautiful, detailed Clinical EHR Markdown report for the AI agent
@@ -236,9 +250,10 @@ export async function POST(request: Request) {
     // Respond 200 OK to the incoming POST trigger
     return new Response(null, { status: 200 });
 
-  } catch (error: any) {
-    console.error("[MCP MESSAGE API ERROR]:", error.message);
-    return NextResponse.json({ error: error.message || "An unexpected JSON-RPC error occurred" }, { status: 500 });
+  } catch (error: unknown) {
+    const msg = error instanceof Error ? error.message : String(error);
+    console.error("[MCP MESSAGE API ERROR]:", msg);
+    return NextResponse.json({ error: "An unexpected JSON-RPC error occurred" }, { status: 500 });
   }
 }
 export const dynamic = "force-dynamic";

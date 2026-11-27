@@ -40,7 +40,7 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
     <div className="sh-dark-card w-full bg-[#08090e] rounded-xl border border-zinc-200/20 dark:border-white/[0.08] shadow-[0_8px_30px_rgba(0,0,0,0.4)] p-4 flex flex-col gap-3 select-none">
       {/* Primary Actions Bar */}
       <div className="flex flex-wrap items-center justify-between gap-2.5 pb-2.5 border-b border-white/[0.06]">
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           {/* Start / Pause */}
           <button
             onClick={onTogglePlay}
@@ -98,7 +98,7 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
         </div>
 
         {/* Speed & How It Works */}
-        <div className="flex items-center gap-2 font-mono text-xs">
+        <div className="flex flex-wrap items-center gap-2 font-mono text-xs">
           <div className="flex items-center gap-1 bg-white/[0.03] p-0.5 rounded-lg border border-white/[0.04]">
             <span className="text-[10px] text-zinc-400 px-1.5">Speed:</span>
             {SPEED_OPTIONS.map((speed) => (

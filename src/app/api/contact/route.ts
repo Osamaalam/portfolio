@@ -1,13 +1,17 @@
 import { NextResponse } from "next/server";
 import axios from "axios";
-import { incrementAndCheckGlobalLimit, getClientIP } from "@/lib/globalLimiter";
+import { incrementAndCheckGlobalLimit, getClientIPInfo } from "@/lib/globalLimiter";
+import { readJsonWithLimit } from "@/lib/requestGuard";
 
 export async function POST(request: Request) {
   try {
-    const ip = getClientIP(request.headers);
+    const ipInfo = getClientIPInfo(request.headers);
 
-    // 1. Enforce IP and Global Daily Rate-Limiting (Rule 8)
-    const { allowed, error } = incrementAndCheckGlobalLimit(ip);
+    // 1. Enforce IP Burst, IP Daily, and Global Daily Rate-Limiting
+    const { allowed, error } = incrementAndCheckGlobalLimit(ipInfo, {
+      cost: 2,
+      maxPerMinute: 3,
+    });
     if (!allowed) {
       return NextResponse.json(
         { success: false, error: error || "Rate limit exceeded. Please try again tomorrow." },
@@ -15,24 +19,43 @@ export async function POST(request: Request) {
       );
     }
 
-    const body = await request.json();
-    let { name, email, service, message } = body;
+    // 2. Reject oversized JSON payloads before buffering
+    const { data: body, errorResponse } = await readJsonWithLimit<{
+      name?: unknown;
+      email?: unknown;
+      service?: unknown;
+      message?: unknown;
+      website?: unknown;
+    }>(request, 16 * 1024);
+    if (errorResponse || !body) {
+      return errorResponse!;
+    }
 
-    // Validate inputs
-    if (!name || !email || !message) {
+    // 3. Honeypot anti-bot guard (invisible field should always be empty for real humans)
+    if (typeof body.website === "string" && body.website.trim().length > 0) {
+      console.warn("[CONTACT] Honeypot triggered; silently dropping automated bot submission.");
+      return NextResponse.json({
+        success: true,
+        webhookDelivered: false,
+        message: "Lead processed and received successfully",
+        timestamp: new Date().toISOString(),
+      });
+    }
+
+    if (!body.name || !body.email || !body.message) {
       return NextResponse.json(
         { success: false, error: "Missing required fields" },
         { status: 400 }
       );
     }
 
-    // 2. Strict Input Length Caps (Rule 8)
-    name = String(name).trim().slice(0, 100);
-    email = String(email).trim().slice(0, 100);
-    service = String(service || "general").trim().slice(0, 50);
-    message = String(message).trim().slice(0, 3000);
+    // 4. Strict Input Length Caps (Rule 8)
+    const name = String(body.name).trim().slice(0, 100);
+    const email = String(body.email).trim().slice(0, 100);
+    const service = String(body.service || "general").trim().slice(0, 50);
+    const message = String(body.message).trim().slice(0, 3000);
 
-    // 3. Email Format Security Regex (Rule 8)
+    // 5. Email Format Security Regex (Rule 8)
     const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
     if (!emailRegex.test(email)) {
       return NextResponse.json(
@@ -41,47 +64,62 @@ export async function POST(request: Request) {
       );
     }
 
-    // Logging the submission to the server console (visible in terminal logs)
     console.log("=========================================");
     console.log("NEW PORTFOLIO CONTACT SUBMISSION:");
-    console.log(`From: ${name} (${email})`);
-    console.log(`Topic: ${service}`);
-    console.log(`Message: ${message}`);
+    console.log(`Topic: ${service} | Sender length: ${name.length} | Timestamp: ${new Date().toISOString()}`);
     console.log("=========================================");
 
-    // Construct the production webhook URL with securely encoded parameters
+    // Forward payload to n8n webhook (GET by default to match current n8n Webhook node; set N8N_WEBHOOK_METHOD=POST to switch)
     const baseUrl = "https://n8n.osamaalam.com/webhook/e99b456d-21d3-4553-92b3-e63809712cac";
-    const fullUrl = `${baseUrl}?name=${encodeURIComponent(name)}&email=${encodeURIComponent(email)}&service=${encodeURIComponent(service)}&message=${encodeURIComponent(message)}&source=Portfolio_Website_Hub&timestamp=${encodeURIComponent(new Date().toISOString())}`;
+    const usePost = process.env.N8N_WEBHOOK_METHOD?.toUpperCase() === "POST";
 
-    // Construct Basic Authorization header securely from environment variables
     const webhookUser = process.env.N8N_WEBHOOK_USER;
     const webhookPass = process.env.N8N_WEBHOOK_PASS;
     const headers: Record<string, string> = {
-      "Accept": "application/json"
+      Accept: "application/json",
     };
 
     if (webhookUser && webhookPass) {
       headers["Authorization"] = `Basic ${Buffer.from(`${webhookUser}:${webhookPass}`).toString("base64")}`;
     }
 
-    // Forward payload to n8n webhook using axios with safe timeout
+    const payload = {
+      name,
+      email,
+      service,
+      message,
+      source: "Portfolio_Website_Hub",
+      timestamp: new Date().toISOString(),
+    };
+
+    let webhookDelivered = false;
     try {
-      const response = await axios.get(fullUrl, {
-        headers,
-        timeout: 5000
-      });
+      const response = usePost
+        ? await axios.post(baseUrl, payload, {
+            headers: { ...headers, "Content-Type": "application/json" },
+            timeout: 5000,
+          })
+        : await axios.get(baseUrl, {
+            params: payload,
+            headers,
+            timeout: 5000,
+          });
+      webhookDelivered = response.status >= 200 && response.status < 300;
       console.log("n8n webhook response status:", response.status);
-    } catch (webhookError: any) {
-      console.warn("n8n webhook notification failed or offline:", webhookError.message);
+    } catch (webhookError: unknown) {
+      const msg = webhookError instanceof Error ? webhookError.message : String(webhookError);
+      console.warn("n8n webhook notification failed or offline:", msg);
     }
 
     return NextResponse.json({
       success: true,
+      webhookDelivered,
       message: "Lead processed and received successfully",
-      timestamp: new Date().toISOString()
+      timestamp: new Date().toISOString(),
     });
-  } catch (error: any) {
-    console.error("Contact API Error:", error?.message || error);
+  } catch (error: unknown) {
+    const msg = error instanceof Error ? error.message : String(error);
+    console.error("Contact API Error:", msg);
     return NextResponse.json(
       { success: false, error: "An error occurred while processing your request" },
       { status: 500 }

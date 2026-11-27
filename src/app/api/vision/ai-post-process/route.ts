@@ -1,13 +1,17 @@
 import { NextResponse } from "next/server";
-import axios from "axios";
-import { incrementAndCheckGlobalLimit, getClientIP } from "@/lib/globalLimiter";
+import { incrementAndCheckGlobalLimit, getClientIPInfo } from "@/lib/globalLimiter";
+import { azureChatCompletion, getAzureConfig } from "@/lib/azureFoundry";
+import { readJsonWithLimit } from "@/lib/requestGuard";
 
 export async function POST(request: Request) {
   try {
-    const ip = getClientIP(request.headers);
+    const ipInfo = getClientIPInfo(request.headers);
 
-    // 1. Enforce IP and Global Daily Rate-Limiting
-    const { allowed, error } = incrementAndCheckGlobalLimit(ip);
+    // 1. Enforce IP Burst, IP Daily, and Global Daily Rate-Limiting
+    const { allowed, error } = incrementAndCheckGlobalLimit(ipInfo, {
+      cost: 1,
+      maxPerMinute: 10,
+    });
     if (!allowed) {
       return NextResponse.json(
         { success: false, error: error || "Daily global API budget limit reached. Please try again tomorrow." },
@@ -15,10 +19,17 @@ export async function POST(request: Request) {
       );
     }
 
-    const body = await request.json();
-    let { text, prompt, temperature } = body;
+    const { data: body, errorResponse } = await readJsonWithLimit<{
+      text?: unknown;
+      prompt?: unknown;
+      temperature?: unknown;
+    }>(request, 48 * 1024);
+    if (errorResponse || !body) {
+      return errorResponse!;
+    }
+    const { temperature } = body;
 
-    if (!text || !prompt) {
+    if (!body.text || !body.prompt) {
       return NextResponse.json(
         { success: false, error: "Missing required parameters: text or prompt" },
         { status: 400 }
@@ -26,66 +37,49 @@ export async function POST(request: Request) {
     }
 
     // Security Validation & Sanitization (Rule 8)
-    text = String(text).slice(0, 15000); // Prevent extremely large document abuse
-    prompt = String(prompt).trim().slice(0, 1000); // Prevent prompt injection or payload issues
+    const text = String(body.text).slice(0, 15000);
+    const prompt = String(body.prompt).trim().slice(0, 1000);
 
-    const apiKey = process.env.GEMINI_API_KEY;
-    const model = "gemini-3.1-flash-lite";
+    const { endpoint, apiKey, chatModel } = getAzureConfig();
 
-    if (!apiKey) {
+    if (!endpoint || !apiKey) {
       return NextResponse.json(
-        { success: false, error: "Gemini API key is not configured on server" },
+        { success: false, error: "Azure Foundry credentials are not configured on server" },
         { status: 500 }
       );
     }
 
-    const systemInstruction = 
+    const systemInstruction =
       "You are an elite, high-performance Document Intelligence AI assistant. " +
       "Your objective is to read the raw extracted OCR text provided by the user, and process/restructure it strictly following their custom instruction prompt. " +
       "Do not invent details, do not guess missing values, and do not hallucinate. Be accurate, clear, and professional. Adopt the exact style, markdown format, or language requested by the user's prompt.";
 
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
+    console.log(`[Vision AI API] Querying Azure Foundry (${chatModel}) for post-processing: "${prompt.slice(0, 40)}..."`);
 
-    console.log(`[Vision AI API] Querying post-processing model ${model} for prompt: "${prompt.slice(0, 40)}..."`);
-
-    const response = await axios.post(url, {
-      contents: [{
-        parts: [{ text: `RAW OCR EXTRACTED TEXT:\n"""\n${text}\n"""\n\nUSER PROCESSING INSTRUCTIONS:\n"${prompt}"` }]
-      }],
-      systemInstruction: {
-        parts: [{ text: systemInstruction }]
-      },
-      generationConfig: {
-        temperature: parseFloat(temperature) || 0.3
-      }
-    }, {
-      headers: { "Content-Type": "application/json" },
-      timeout: 25000
+    const parsedTemp = Number.parseFloat(String(temperature ?? ""));
+    const resultText = await azureChatCompletion({
+      messages: [
+        { role: "system", content: systemInstruction },
+        {
+          role: "user",
+          content: `RAW OCR EXTRACTED TEXT:\n"""\n${text}\n"""\n\nUSER PROCESSING INSTRUCTIONS:\n"${prompt}"`,
+        },
+      ],
+      temperature: Number.isFinite(parsedTemp) ? parsedTemp : 0.3,
+      maxTokens: 1500,
+      timeoutMs: 25000,
     });
-
-    let resultText = "";
-    if (
-      response.data &&
-      response.data.candidates &&
-      response.data.candidates.length > 0 &&
-      response.data.candidates[0].content &&
-      response.data.candidates[0].content.parts &&
-      response.data.candidates[0].content.parts.length > 0
-    ) {
-      resultText = response.data.candidates[0].content.parts[0].text;
-    } else {
-      throw new Error("No text response from Gemini API");
-    }
 
     return NextResponse.json({
       success: true,
-      text: resultText
+      text: resultText,
+      model: chatModel,
     });
-
-  } catch (err: any) {
-    console.error("[Vision AI API] Exception in post-processor:", err.response?.data || err.message);
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : String(err);
+    console.error("[Vision AI API] Exception in post-processor:", msg);
     return NextResponse.json(
-      { success: false, error: err.message || "Failed to post-process extracted text" },
+      { success: false, error: "Failed to post-process extracted text" },
       { status: 500 }
     );
   }

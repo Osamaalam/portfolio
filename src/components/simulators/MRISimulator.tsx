@@ -1,9 +1,17 @@
-import React, { useState } from "react";
+import React, { useState, useRef, useEffect } from "react";
 
 export default function MRISimulator() {
   const [mriDepth, setMriDepth] = useState<number>(45);
   const [mriScanning, setMriScanning] = useState<boolean>(false);
   const [mriResult, setMriResult] = useState<string>("");
+  const isMountedRef = useRef<boolean>(true);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
 
   const runMRIScan = async () => {
     if (mriScanning) return;
@@ -11,19 +19,21 @@ export default function MRISimulator() {
     setMriResult("Calibrating image filters...");
     
     await new Promise((res) => setTimeout(res, 900));
+    if (!isMountedRef.current) return;
     setMriResult("Normalizing voxel colors & highlighting focus areas...");
     
     await new Promise((res) => setTimeout(res, 1200));
+    if (!isMountedRef.current) return;
     setMriResult("Running convolutional neural network scans...");
     
     await new Promise((res) => setTimeout(res, 1500));
+    if (!isMountedRef.current) return;
     const isAnomalous = mriDepth > 30 && mriDepth < 65;
     if (isAnomalous) {
       setMriResult(`⚠️ SLICE ISSUE: Minor vascular variance found at depth ${mriDepth}mm. Highlighting target area in red for physician review.`);
     } else {
       setMriResult(`✓ SCAN NORMAL: Slice depth ${mriDepth}mm shows perfect, healthy structural alignment.`);
     }
-    mriScanning && setMriScanning(false); // Safeguard
     setMriScanning(false);
   };
 

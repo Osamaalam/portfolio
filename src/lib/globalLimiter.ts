@@ -1,120 +1,218 @@
+import net from "net";
+
 interface GlobalLimitState {
   count: number;
-  day: string; // Tracks the current day, e.g., "2026-06-12"
+  day: string;
+  minuteWindowStart: number;
+  minuteCount: number;
+}
+
+interface IpRecord {
+  count: number;
+  date: string;
+  minuteWindowStart: number;
+  minuteCount: number;
 }
 
 // Global variable stored in Node server memory context
 const state: GlobalLimitState = {
   count: 0,
   day: new Date().toISOString().split("T")[0],
+  minuteWindowStart: Date.now(),
+  minuteCount: 0,
 };
 
-const GLOBAL_DAILY_CAP = 500; // Absolute maximum API queries allowed across the entire site per day
-const IP_DAILY_LIMIT = 15; // Maximum queries allowed per unique IP address per day
-const WHITELISTED_IPS = ["34.132.233.106"];
+const GLOBAL_DAILY_CAP = 500; // Absolute maximum weighted API units allowed across the site per day
+const GLOBAL_MINUTE_CAP = 60; // Anti-botnet burst cap across the entire site per minute
+const IP_DAILY_LIMIT = 20; // Maximum weighted API units allowed per unique IP per day
+const IP_MINUTE_LIMIT = 15; // Burst limit per IP per minute
+const WHITELISTED_IPS = (process.env.WHITELISTED_IPS || "")
+  .split(",")
+  .map((s) => s.trim())
+  .filter(Boolean);
 const isDevelopment = process.env.NODE_ENV === "development";
 
+export function isIPWhitelisted(ipInput?: string | ClientIPInfo): boolean {
+  const rawIp = typeof ipInput === "string" ? ipInput : ipInput?.ip || "unknown";
+  const trustedProxy = typeof ipInput === "string" ? false : Boolean(ipInput?.trustedProxy);
+
+  let clientIP = rawIp;
+  if (clientIP === "::1" || clientIP === "::ffff:127.0.0.1") clientIP = "127.0.0.1";
+
+  return (
+    (trustedProxy && WHITELISTED_IPS.includes(clientIP)) ||
+    (isDevelopment && clientIP === "127.0.0.1")
+  );
+}
+
 // Memory registry to track query frequencies per IP address
-const ipRegistry: Record<string, { count: number; date: string }> = {};
+const ipRegistry: Record<string, IpRecord> = {};
 
-export function incrementAndCheckGlobalLimit(ipAddress?: string): { allowed: boolean; currentCount: number; error?: string } {
-  const today = new Date().toISOString().split("T")[0];
+export interface ClientIPInfo {
+  ip: string;
+  trustedProxy: boolean;
+}
 
-  // 1. Reset counters if a new calendar day has started
+export interface RateLimitOptions {
+  cost?: number;
+  maxPerMinute?: number;
+}
+
+export function incrementAndCheckGlobalLimit(
+  ipInput?: string | ClientIPInfo,
+  options?: RateLimitOptions
+): { allowed: boolean; currentCount: number; error?: string } {
+  const now = Date.now();
+  const today = new Date(now).toISOString().split("T")[0];
+  const cost = Math.max(1, Math.min(10, Math.floor(options?.cost ?? 1)));
+  const ipPerMinLimit = Math.max(1, Math.floor(options?.maxPerMinute ?? IP_MINUTE_LIMIT));
+
+  // 1. Reset daily counters if a new calendar day has started
   if (state.day !== today) {
     state.count = 0;
     state.day = today;
-    // Wipe memory footprint of old days to maintain high performance
     for (const key in ipRegistry) {
       delete ipRegistry[key];
     }
     console.log(`[RATE LIMITER] New calendar day detected (${today}). Reset all rate limiter registries.`);
   }
 
-  // 2. Enforce IP-based rate limiting
-  let clientIP = ipAddress || "unknown";
-  if (clientIP === "::1" || clientIP === "::ffff:127.0.0.1") clientIP = "127.0.0.1"; // Normalize IPv6 and IPv4-mapped loopback (Rule 8)
-  const isWhitelisted = WHITELISTED_IPS.includes(clientIP) || (isDevelopment && clientIP === "127.0.0.1");
+  // 2. Reset site-wide 60s burst window if elapsed
+  if (now - state.minuteWindowStart >= 60_000) {
+    state.minuteWindowStart = now;
+    state.minuteCount = 0;
+  }
 
+  // 3. Normalize client IP and trust level
+  const rawIp = typeof ipInput === "string" ? ipInput : ipInput?.ip || "unknown";
+  let clientIP = rawIp;
+  if (clientIP === "::1" || clientIP === "::ffff:127.0.0.1") clientIP = "127.0.0.1";
+
+  // Only honor IP whitelist if request came via verified Cloudflare header (or local dev loopback)
+  const isWhitelisted = isIPWhitelisted(ipInput);
+
+  // 4. Enforce per-IP burst + daily limits
   if (clientIP !== "unknown" && !isWhitelisted) {
     if (!ipRegistry[clientIP] || ipRegistry[clientIP].date !== today) {
-      ipRegistry[clientIP] = { count: 0, date: today };
+      ipRegistry[clientIP] = {
+        count: 0,
+        date: today,
+        minuteWindowStart: now,
+        minuteCount: 0,
+      };
     }
 
-    if (ipRegistry[clientIP].count >= IP_DAILY_LIMIT) {
-      console.warn(`[RATE LIMITER] IP rate limit breached for client ${clientIP} (${ipRegistry[clientIP].count} / ${IP_DAILY_LIMIT}). Blocking request.`);
-      return { 
-        allowed: false, 
-        currentCount: state.count, 
-        error: "Individual IP daily query threshold exceeded. Please try again tomorrow." 
+    const rec = ipRegistry[clientIP];
+    if (now - rec.minuteWindowStart >= 60_000) {
+      rec.minuteWindowStart = now;
+      rec.minuteCount = 0;
+    }
+
+    if (rec.minuteCount + 1 > ipPerMinLimit) {
+      console.warn(`[RATE LIMITER] Burst limit breached for client ${clientIP} (${rec.minuteCount} / ${ipPerMinLimit} per min).`);
+      return {
+        allowed: false,
+        currentCount: state.count,
+        error: "Too many requests in a short period. Please wait a minute and try again.",
+      };
+    }
+
+    if (rec.count + cost > IP_DAILY_LIMIT) {
+      console.warn(`[RATE LIMITER] IP daily limit breached for client ${clientIP} (${rec.count} / ${IP_DAILY_LIMIT}).`);
+      return {
+        allowed: false,
+        currentCount: state.count,
+        error: "Individual IP daily query threshold exceeded. Please try again tomorrow.",
       };
     }
   }
 
-  // 3. Enforce website-wide budget block
-  if (state.count >= GLOBAL_DAILY_CAP) {
-    console.warn(`[RATE LIMITER] Global budget limit breached (${state.count} / ${GLOBAL_DAILY_CAP}). Blocking further API calls.`);
-    return { 
-      allowed: false, 
-      currentCount: state.count, 
-      error: "Website daily API budget limit reached. Please try again tomorrow." 
+  // 5. Enforce site-wide burst + daily budget caps
+  if (!isWhitelisted && state.minuteCount + 1 > GLOBAL_MINUTE_CAP) {
+    console.warn(`[RATE LIMITER] Global minute burst cap breached (${state.minuteCount} / ${GLOBAL_MINUTE_CAP}).`);
+    return {
+      allowed: false,
+      currentCount: state.count,
+      error: "Service is experiencing high traffic. Please retry in a minute.",
     };
   }
 
-  // 4. Increment IP-specific and global counters
-  if (clientIP !== "unknown" && !isWhitelisted) {
-    ipRegistry[clientIP].count += 1;
-    console.log(`[RATE LIMITER] IP ${clientIP} count: ${ipRegistry[clientIP].count} / ${IP_DAILY_LIMIT}`);
+  if (!isWhitelisted && state.count + cost > GLOBAL_DAILY_CAP) {
+    console.warn(`[RATE LIMITER] Global budget limit breached (${state.count} / ${GLOBAL_DAILY_CAP}).`);
+    return {
+      allowed: false,
+      currentCount: state.count,
+      error: "Website daily API budget limit reached. Please try again tomorrow.",
+    };
   }
 
-  state.count += 1;
-  console.log(`[RATE LIMITER] Request authorized. Global daily usage: ${state.count} / ${GLOBAL_DAILY_CAP}`);
+  // 6. Commit counters
+  if (clientIP !== "unknown" && !isWhitelisted) {
+    ipRegistry[clientIP].minuteCount += 1;
+    ipRegistry[clientIP].count += cost;
+    console.log(`[RATE LIMITER] IP ${clientIP} daily units: ${ipRegistry[clientIP].count} / ${IP_DAILY_LIMIT} (burst ${ipRegistry[clientIP].minuteCount}/${ipPerMinLimit})`);
+  }
+
+  if (!isWhitelisted) {
+    state.minuteCount += 1;
+    state.count += cost;
+    console.log(`[RATE LIMITER] Request authorized (cost=${cost}). Global daily usage: ${state.count} / ${GLOBAL_DAILY_CAP}`);
+  }
+
   return { allowed: true, currentCount: state.count };
 }
 
 export function getIPCount(ipAddress?: string): number {
   const today = new Date().toISOString().split("T")[0];
   let clientIP = ipAddress || "unknown";
-  if (clientIP === "::1" || clientIP === "::ffff:127.0.0.1") clientIP = "127.0.0.1"; // Normalize IPv6 and IPv4-mapped loopback (Rule 8)
+  if (clientIP === "::1" || clientIP === "::ffff:127.0.0.1") clientIP = "127.0.0.1";
   const isWhitelisted = WHITELISTED_IPS.includes(clientIP) || (isDevelopment && clientIP === "127.0.0.1");
 
   if (clientIP === "unknown" || isWhitelisted) {
-    return 0; // Whitelisted or invalid IPs have 0 counted usage
+    return 0;
   }
 
   if (ipRegistry[clientIP] && ipRegistry[clientIP].date === today) {
     return ipRegistry[clientIP].count;
   }
 
-  return 0; // No usage yet today
+  return 0;
 }
 
-export function getClientIP(headers: Headers): string {
-  // 1. Cloudflare secure connecting IP header (Rule 8 - un-spoofable)
-  let ip = headers.get("cf-connecting-ip");
-  if (ip) {
-    ip = ip.trim();
-    if (ip === "::1") return "127.0.0.1";
-    return ip;
+export function getClientIPInfo(headers: Headers): ClientIPInfo {
+  // 1. Cloudflare connecting IP header (only trusted proxy source for whitelisting)
+  const cfIp = headers.get("cf-connecting-ip")?.trim();
+  if (cfIp && net.isIP(cfIp) !== 0) {
+    return {
+      ip: cfIp === "::1" ? "127.0.0.1" : cfIp,
+      trustedProxy: true,
+    };
   }
 
-  // 2. Nginx real IP header (Rule 8)
-  ip = headers.get("x-real-ip");
-  if (ip) {
-    ip = ip.trim();
-    if (ip === "::1") return "127.0.0.1";
-    return ip;
+  // 2. Reverse proxy headers (Nginx / load balancer) - validated as real IP, not whitelist-trusted
+  const realIp = headers.get("x-real-ip")?.trim();
+  if (realIp && net.isIP(realIp) !== 0) {
+    return {
+      ip: realIp === "::1" ? "127.0.0.1" : realIp,
+      trustedProxy: false,
+    };
   }
 
-  // 3. Forward proxy chain (Rule 8)
+  // 3. Forward proxy chain
   const xForwardedFor = headers.get("x-forwarded-for");
   if (xForwardedFor) {
     const clientIp = xForwardedFor.split(",")[0].trim();
-    if (clientIp) {
-      if (clientIp === "::1") return "127.0.0.1";
-      return clientIp;
+    if (clientIp && net.isIP(clientIp) !== 0) {
+      return {
+        ip: clientIp === "::1" ? "127.0.0.1" : clientIp,
+        trustedProxy: false,
+      };
     }
   }
 
-  return "127.0.0.1";
+  return { ip: "127.0.0.1", trustedProxy: false };
+}
+
+export function getClientIP(headers: Headers): string {
+  return getClientIPInfo(headers).ip;
 }

@@ -84,7 +84,6 @@ export default function NeuralSimulator() {
 
     engineRef.current = engine;
     engine.start();
-    setIsPlaying(true);
 
     let animId: number;
     const canvas = canvasRef.current;
@@ -424,7 +423,7 @@ export default function NeuralSimulator() {
       </div>
 
       {/* Mini Simulation Canvas Arena */}
-      <div className="relative my-2 w-full h-[190px] rounded-lg overflow-hidden border border-white/[0.06] bg-[#07080c]">
+      <div className="relative my-1.5 w-full h-[195px] rounded-lg overflow-hidden border border-white/[0.06] bg-[#07080c]">
         <canvas
           ref={canvasRef}
           width={ARENA_WIDTH}

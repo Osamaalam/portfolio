@@ -1,13 +1,17 @@
 import { NextResponse } from "next/server";
-import axios from "axios";
-import { incrementAndCheckGlobalLimit, getClientIP } from "@/lib/globalLimiter";
+import { incrementAndCheckGlobalLimit, getClientIPInfo } from "@/lib/globalLimiter";
+import { azureEmbedTexts, getAzureConfig } from "@/lib/azureFoundry";
+import { readJsonWithLimit } from "@/lib/requestGuard";
 
 export async function POST(request: Request) {
   try {
-    const ip = getClientIP(request.headers);
+    const ipInfo = getClientIPInfo(request.headers);
 
     // Check total website usage cap first to protect API budget
-    const { allowed, error } = incrementAndCheckGlobalLimit(ip);
+    const { allowed, error } = incrementAndCheckGlobalLimit(ipInfo, {
+      cost: 1,
+      maxPerMinute: 12,
+    });
     if (!allowed) {
       return NextResponse.json(
         { success: false, error: error || "Website daily API budget limit reached. Please try again tomorrow." },
@@ -15,10 +19,17 @@ export async function POST(request: Request) {
       );
     }
 
-    const body = await request.json();
-    let { texts } = body;
+    const { data: body, errorResponse } = await readJsonWithLimit<{
+      texts?: unknown;
+      inputType?: unknown;
+    }>(request, 96 * 1024);
+    if (errorResponse || !body) {
+      return errorResponse!;
+    }
+    const { inputType } = body;
+    const rawTexts = body.texts;
 
-    if (!texts || !Array.isArray(texts) || texts.length === 0) {
+    if (!rawTexts || !Array.isArray(rawTexts) || rawTexts.length === 0) {
       return NextResponse.json(
         { success: false, error: "Invalid texts array" },
         { status: 400 }
@@ -26,7 +37,7 @@ export async function POST(request: Request) {
     }
 
     // 1. Array Size Security Cap (Rule 8)
-    if (texts.length > 60) {
+    if (rawTexts.length > 60) {
       return NextResponse.json(
         { success: false, error: "Security Exception: Batch size exceeds the 60 text limit." },
         { status: 400 }
@@ -34,55 +45,53 @@ export async function POST(request: Request) {
     }
 
     // 2. Element Validation & Individual Length Cap (Rule 8)
-    texts = texts.map((t: any) => String(t || "").trim().slice(0, 1000));
+    const texts: string[] = rawTexts
+      .map((t: unknown) => String(t || "").trim().slice(0, 1000))
+      .filter((t: string) => t.length > 0);
 
-    const apiKey = process.env.GEMINI_API_KEY;
-    const model = process.env.GEMINI_EMBEDDING_MODEL || "gemini-embedding-2";
-
-    if (!apiKey) {
+    if (texts.length === 0) {
       return NextResponse.json(
-        { success: false, error: "Gemini API key is not configured" },
+        { success: false, error: "No non-empty texts provided" },
+        { status: 400 }
+      );
+    }
+
+    const { endpoint, apiKey, embeddingModel } = getAzureConfig();
+    if (!endpoint || !apiKey) {
+      return NextResponse.json(
+        { success: false, error: "Azure Foundry credentials are not configured" },
         { status: 500 }
       );
     }
 
-    console.log(`Generating real batch embeddings using model ${model} for ${texts.length} items via direct REST API...`);
+    const validInputType =
+      inputType === "search_query" || inputType === "search_document"
+        ? inputType
+        : texts.length === 1
+        ? "search_query"
+        : "search_document";
 
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:batchEmbedContents?key=${apiKey}`;
-    const modelPath = model.startsWith("models/") ? model : `models/${model}`;
+    console.log(
+      `Generating batch embeddings using Azure Foundry (${embeddingModel}, dim=1024, type=${validInputType}) for ${texts.length} items...`
+    );
 
-    const response = await axios.post(url, {
-      requests: texts.map((text: string) => ({
-        model: modelPath,
-        content: {
-          parts: [{ text: text }]
-        }
-      }))
-    }, {
-      headers: { "Content-Type": "application/json" },
-      timeout: 20000
-    });
-
-    if (!response.data || !response.data.embeddings || !Array.isArray(response.data.embeddings)) {
-      throw new Error("Invalid response format from Google REST API");
-    }
-
-    const vectors = response.data.embeddings.map((item: any) => {
-      if (item && item.values) {
-        return item.values;
-      } else {
-        throw new Error("Embedding values missing in response");
-      }
+    const vectors = await azureEmbedTexts({
+      texts,
+      inputType: validInputType,
+      outputDimension: 1024,
+      timeoutMs: 20000,
     });
 
     return NextResponse.json({
       success: true,
       vectors,
+      model: embeddingModel,
     });
-  } catch (error: any) {
-    console.error("Gemini Embeddings REST API Error:", error.response?.data || error.message);
+  } catch (error: unknown) {
+    const errMsg = error instanceof Error ? error.message : String(error);
+    console.error("Azure Foundry Embeddings API Error:", errMsg);
     return NextResponse.json(
-      { success: false, error: error.response?.data?.error?.message || error.message || "Failed to generate embeddings" },
+      { success: false, error: "Failed to generate embeddings" },
       { status: 500 }
     );
   }
