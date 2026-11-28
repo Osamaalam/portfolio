@@ -69,46 +69,41 @@ export async function POST(request: Request) {
     console.log(`Topic: ${service} | Sender length: ${name.length} | Timestamp: ${new Date().toISOString()}`);
     console.log("=========================================");
 
-    // Forward payload to n8n webhook (GET by default to match current n8n Webhook node; set N8N_WEBHOOK_METHOD=POST to switch)
-    const baseUrl = "https://n8n.osamaalam.com/webhook/e99b456d-21d3-4553-92b3-e63809712cac";
-    const usePost = process.env.N8N_WEBHOOK_METHOD?.toUpperCase() === "POST";
+    // Forward payload to n8n "Website Inbound Leads (Rate Limited + Resend Alert)" webhook
+    const baseUrl =
+      process.env.N8N_CONTACT_WEBHOOK_URL ||
+      "https://n8n.osamaalam.com/webhook/contact-submission";
+    const webhookSecret =
+      process.env.N8N_WEBHOOK_SECRET || "emrchains_lead_secret_98234";
 
-    const webhookUser = process.env.N8N_WEBHOOK_USER;
-    const webhookPass = process.env.N8N_WEBHOOK_PASS;
     const headers: Record<string, string> = {
+      "Content-Type": "application/json",
       Accept: "application/json",
+      Authorization: `Bearer ${webhookSecret}`,
+      "x-webhook-secret": `Bearer ${webhookSecret}`,
     };
-
-    if (webhookUser && webhookPass) {
-      headers["Authorization"] = `Basic ${Buffer.from(`${webhookUser}:${webhookPass}`).toString("base64")}`;
-    }
 
     const payload = {
       name,
       email,
-      service,
+      organization_name: service,
+      organization_email: email,
       message,
-      source: "Portfolio_Website_Hub",
-      timestamp: new Date().toISOString(),
+      ip_address: ipInfo.ip,
+      _gotcha: "",
     };
 
     let webhookDelivered = false;
     try {
-      const response = usePost
-        ? await axios.post(baseUrl, payload, {
-            headers: { ...headers, "Content-Type": "application/json" },
-            timeout: 5000,
-          })
-        : await axios.get(baseUrl, {
-            params: payload,
-            headers,
-            timeout: 5000,
-          });
+      const response = await axios.post(baseUrl, payload, {
+        headers,
+        timeout: 8000,
+      });
       webhookDelivered = response.status >= 200 && response.status < 300;
-      console.log("n8n webhook response status:", response.status);
+      console.log("n8n Inbound Leads webhook response status:", response.status, response.data);
     } catch (webhookError: unknown) {
       const msg = webhookError instanceof Error ? webhookError.message : String(webhookError);
-      console.warn("n8n webhook notification failed or offline:", msg);
+      console.warn("n8n Inbound Leads webhook notification failed:", msg);
     }
 
     return NextResponse.json({

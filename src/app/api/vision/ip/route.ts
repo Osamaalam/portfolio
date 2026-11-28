@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import axios from "axios";
 import net from "net";
 import { getIPCount, getClientIPInfo, isIPWhitelisted } from "@/lib/globalLimiter";
+import { logApiUsageToPostgres } from "@/lib/db";
 
 export async function GET(request: Request) {
   try {
@@ -44,10 +45,21 @@ export async function GET(request: Request) {
       timeout: 4000,
     });
     const resolvedIp = res.data.ipAddress || ip;
+    const city = res.data.cityName || "Unknown City";
+    const country = res.data.countryName || "Unknown Country";
+
+    // Non-blocking visit audit logging to PostgreSQL
+    logApiUsageToPostgres({
+      ip: resolvedIp,
+      cost: 0,
+      endpoint: "/visit",
+      summary: `Visitor geo handshake: ${city}, ${country}`,
+    }).catch(() => {});
+
     return NextResponse.json({
       ip: resolvedIp,
-      city: res.data.cityName || "Unknown City",
-      country_name: res.data.countryName || "Unknown Country",
+      city,
+      country_name: country,
       usageCount: getIPCount(detectedIp),
       isWhitelisted: whitelisted,
     });

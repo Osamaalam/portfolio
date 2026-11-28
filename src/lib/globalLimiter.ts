@@ -1,4 +1,5 @@
 import net from "net";
+import { logApiUsageToPostgres } from "./db";
 
 interface GlobalLimitState {
   count: number;
@@ -56,6 +57,8 @@ export interface ClientIPInfo {
 export interface RateLimitOptions {
   cost?: number;
   maxPerMinute?: number;
+  endpoint?: string;
+  summary?: string;
 }
 
 export function incrementAndCheckGlobalLimit(
@@ -157,6 +160,19 @@ export function incrementAndCheckGlobalLimit(
     state.minuteCount += 1;
     state.count += cost;
     console.log(`[RATE LIMITER] Request authorized (cost=${cost}). Global daily usage: ${state.count} / ${GLOBAL_DAILY_CAP}`);
+  }
+
+  // 7. Non-blocking asynchronous persistence to PostgreSQL (updates ip_limits, global_budget, api_activity_logs)
+  if (clientIP !== "unknown") {
+    logApiUsageToPostgres({
+      ip: clientIP,
+      cost,
+      endpoint: options?.endpoint || "api",
+      summary: options?.summary || "API request processed",
+    }).catch((dbErr: unknown) => {
+      const msg = dbErr instanceof Error ? dbErr.message : String(dbErr);
+      console.warn(`[RATE LIMITER] PostgreSQL logging background error: ${msg}`);
+    });
   }
 
   return { allowed: true, currentCount: state.count };
