@@ -73,14 +73,21 @@ export async function POST(request: Request) {
     const baseUrl =
       process.env.N8N_CONTACT_WEBHOOK_URL ||
       "https://n8n.osamaalam.com/webhook/contact-submission";
-    const webhookSecret =
-      process.env.N8N_WEBHOOK_SECRET || "emrchains_lead_secret_98234";
+    const webhookSecret = process.env.N8N_WEBHOOK_SECRET;
+
+    if (!webhookSecret) {
+      console.warn("[CONTACT] N8N_WEBHOOK_SECRET is not configured in server environment.");
+    }
 
     const headers: Record<string, string> = {
       "Content-Type": "application/json",
       Accept: "application/json",
-      Authorization: `Bearer ${webhookSecret}`,
-      "x-webhook-secret": `Bearer ${webhookSecret}`,
+      ...(webhookSecret
+        ? {
+            Authorization: `Bearer ${webhookSecret}`,
+            "x-webhook-secret": `Bearer ${webhookSecret}`,
+          }
+        : {}),
     };
 
     const payload = {
